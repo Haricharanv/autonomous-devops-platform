@@ -122,8 +122,8 @@ PBL_DEVOPS/
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/Haricharanv/PBL_DEVOPS.git
-cd PBL_DEVOPS
+git clone https://github.com/Haricharanv/autonomous-devops-platform.git
+cd autonomous-devops-platform
 
 # 2. Run setup script (installs tools, starts Minikube)
 chmod +x scripts/setup.sh
