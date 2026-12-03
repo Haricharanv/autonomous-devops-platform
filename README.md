@@ -43,11 +43,12 @@ Developer → Git Push → GitHub Actions (test/build/scan)
 ```
 PBL_DEVOPS/
 ├── app/                        # Flask application
-│   ├── app.py                  # REST API (/health, /info, /load, /metrics, /ready, /live, /chaos)
+│   ├── app.py                  # REST API + Control Center UI
 │   ├── gunicorn.conf.py        # Gunicorn hooks for multiprocess Prometheus cleanup
 │   ├── requirements.txt
 │   ├── wsgi.py                 # Gunicorn entry point
-│   └── tests/                  # 36 pytest test cases
+│   ├── templates/dashboard.html # Real-time telemetry & OODA dashboard UI
+│   └── tests/                  # 38 pytest test cases
 ├── docker/
 │   ├── Dockerfile              # Multi-stage build, non-root user
 │   ├── .dockerignore
@@ -145,10 +146,17 @@ cd ..
 SERVICE_URL=$(minikube service devops-demo-app -n devops-platform --url)
 python3 scripts/load_test.py --url "${SERVICE_URL}/load" --duration 30 --concurrency 10
 
-# 7. Start the decision engine (queries Prometheus or falls back to kubectl)
+# 7. Start the decision engine and stream events to the live dashboard
 pip install -r ai-engine/requirements.txt
-python3 ai-engine/main.py --config ai-engine/config.yaml --once --dry-run
+python3 ai-engine/main.py --config ai-engine/config.yaml --once --dry-run --dashboard-url "${SERVICE_URL}"
+
+# 8. Open the Control Center UI in your browser
+echo "${SERVICE_URL}/dashboard"
 ```
+
+## Demo Video
+
+A silent, subtitled walkthrough of the live Minikube deployment, load surge, scaling (`2 -> 4` pods), fault injection, and automated rollback is included at [docs/demo/autonomous_devops_demo.mp4](docs/demo/autonomous_devops_demo.mp4).
 
 ### Ansible Playbook Usage
 
@@ -174,13 +182,16 @@ ansible-playbook playbooks/status.yml
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/` | Welcome page with endpoint list |
+| GET | `/dashboard` | Live Control Center telemetry & action log UI |
 | GET | `/health` | Health check |
 | GET | `/info` | App info + team members |
 | GET | `/ready` | Readiness probe |
 | GET | `/live` | Liveness probe |
 | POST | `/load` | CPU stress test (`{"duration": N, "intensity": N}`) |
 | GET/POST | `/chaos` | Controlled fault injection (requires `ENABLE_CHAOS=true`) |
-| GET | `/metrics` | Prometheus metrics |
+| GET | `/metrics` | Prometheus metrics (multiprocess aggregated) |
+| GET | `/api/telemetry` | Parsed real-time telemetry JSON summary |
+| GET/POST | `/api/events` | Read or record AI Decision Engine action events |
 
 ## Troubleshooting
 

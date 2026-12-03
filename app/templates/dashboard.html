@@ -1,0 +1,687 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>Autonomous DevOps Control Center | {{ app_name }}</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+
+      /* Palette tokens with light-mode and dark-mode adaptation + accessible contrast */
+      --bg-canvas: #0b1120;
+      --bg-surface: #111827;
+      --bg-elevated: #1e293b;
+      --border-subtle: #334155;
+      --text-primary: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-contrast: #082f49;
+      --ok: #22c55e;
+      --ok-bg: #052e16;
+      --warn: #f59e0b;
+      --warn-bg: #451a03;
+      --crit: #ef4444;
+      --crit-bg: #450a0a;
+      --focus-ring: #38bdf8;
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg-canvas: #f8fafc;
+        --bg-surface: #ffffff;
+        --bg-elevated: #f1f5f9;
+        --border-subtle: #cbd5e1;
+        --text-primary: #0f172a;
+        --text-secondary: #334155;
+        --text-muted: #475569;
+        --accent: #0284c7;
+        --accent-contrast: #ffffff;
+        --ok: #15803d;
+        --ok-bg: #dcfce7;
+        --warn: #b45309;
+        --warn-bg: #fef3c7;
+        --crit: #b91c1c;
+        --crit-bg: #fee2e2;
+        --focus-ring: #0369a1;
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg-canvas: light-dark(#f8fafc, #0b1120);
+        --bg-surface: light-dark(#ffffff, #111827);
+        --bg-elevated: light-dark(#f1f5f9, #1e293b);
+        --border-subtle: light-dark(#cbd5e1, #334155);
+        --text-primary: light-dark(#0f172a, #f8fafc);
+        --text-secondary: light-dark(#334155, #cbd5e1);
+        --text-muted: light-dark(#475569, #94a3b8);
+        --accent: light-dark(#0284c7, #38bdf8);
+        --accent-contrast: light-dark(#ffffff, #082f49);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg-canvas);
+      color: var(--text-primary);
+      line-height: 1.5;
+      min-block-size: 100dvb;
+    }
+
+    .skip-link {
+      position: absolute;
+      inset-inline-start: 1rem;
+      inset-block-start: -100px;
+      padding: 0.6rem 1rem;
+      background: var(--accent);
+      color: var(--accent-contrast);
+      font-weight: 600;
+      border-radius: 6px;
+      z-index: 100;
+    }
+    .skip-link:focus {
+      inset-block-start: 1rem;
+    }
+
+    :where(a:any-link, button, [tabindex]):focus-visible {
+      outline: 3px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    .page-shell {
+      max-inline-size: 1280px;
+      margin-inline: auto;
+      padding: 1.25rem;
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    header.topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: safe center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 1.25rem;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+    }
+
+    .brand {
+      min-inline-size: 0;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: clamp(1.25rem, 2.2vw, 1.65rem);
+      line-height: 1.25;
+    }
+
+    .subtitle {
+      margin-block: 0.25rem 0;
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+    }
+
+    .meta-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.35rem 0.75rem;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
+      font-size: 0.85rem;
+      font-weight: 600;
+    }
+
+    .pill.ok { border-color: var(--ok); background-color: var(--ok-bg); color: var(--text-primary); }
+    .pill.warn { border-color: var(--warn); background-color: var(--warn-bg); color: var(--text-primary); }
+    .pill.crit { border-color: var(--crit); background-color: var(--crit-bg); color: var(--text-primary); }
+
+    main {
+      display: grid;
+      gap: 1.25rem;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 1rem;
+    }
+
+    .card {
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 1rem 1.15rem;
+      min-inline-size: 0;
+    }
+
+    .kpi-label {
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .kpi-value {
+      font-size: 1.75rem;
+      font-weight: 700;
+      margin-block: 0.35rem 0.15rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kpi-note {
+      color: var(--text-secondary);
+      font-size: 0.83rem;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 1.25rem;
+    }
+
+    h2 {
+      margin: 0 0 0.75rem 0;
+      font-size: 1.1rem;
+      font-weight: 700;
+    }
+
+    .ooda-flow {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 0.65rem;
+    }
+
+    .ooda-step {
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 0.75rem;
+    }
+
+    .ooda-step.active {
+      border-color: var(--accent);
+    }
+
+    .ooda-step strong {
+      display: block;
+      font-size: 0.9rem;
+      margin-block-end: 0.2rem;
+    }
+
+    .ooda-step span {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      margin-block-start: 0.75rem;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      min-block-size: 38px;
+      padding: 0.45rem 0.8rem;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
+      color: var(--text-primary);
+      font-weight: 600;
+      font-size: 0.85rem;
+    }
+
+    button.primary {
+      background-color: var(--accent);
+      color: var(--accent-contrast);
+      border-color: var(--accent);
+    }
+
+    button.danger {
+      border-color: var(--crit);
+      background-color: var(--crit-bg);
+      color: var(--text-primary);
+    }
+
+    .status-banner {
+      margin-block-start: 0.75rem;
+      padding: 0.6rem 0.85rem;
+      border-radius: 8px;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-elevated);
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+
+    .chart-wrap {
+      margin-block-start: 0.5rem;
+      background-color: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      border-radius: 10px;
+      padding: 0.75rem;
+    }
+
+    svg.sparkline {
+      display: block;
+      inline-size: 100%;
+      block-size: 130px;
+    }
+
+    .table-wrapper {
+      overflow: auto;
+      max-inline-size: 100%;
+      max-block-size: 360px;
+      container-type: inline-size;
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+    }
+
+    table {
+      inline-size: 100%;
+      border-collapse: separate;
+      border-spacing: 0;
+      font-size: 0.9rem;
+    }
+
+    caption {
+      text-align: start;
+      padding: 0.65rem 0.85rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      background-color: var(--bg-elevated);
+      border-block-end: 1px solid var(--border-subtle);
+    }
+
+    thead th {
+      position: sticky;
+      inset-block-start: 0;
+      z-index: 1;
+      background-color: var(--bg-elevated);
+      text-align: start;
+      padding: 0.6rem 0.85rem;
+      border-block-end: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    tbody td, tbody th {
+      padding: 0.65rem 0.85rem;
+      border-block-end: 1px solid var(--border-subtle);
+      vertical-align: top;
+    }
+
+    @container (width < 560px) {
+      table, thead, tbody, tr, th, td {
+        display: block;
+      }
+      thead {
+        display: none;
+      }
+      tr {
+        margin-block-end: 0.75rem;
+        border-block-end: 2px solid var(--border-subtle);
+      }
+    }
+
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 1rem 1.25rem;
+      background-color: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+    }
+
+    @media (forced-colors: active) {
+      .card, .pill, button, .ooda-step, header.topbar, footer {
+        border: 1px solid ButtonBorder;
+      }
+      button:focus-visible {
+        outline: 2px solid Highlight;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a href="#dashboard-title" class="skip-link">Skip to main content</a>
+
+  <div class="page-shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1 id="dashboard-title" tabindex="-1">Autonomous DevOps Control Center</h1>
+        <p class="subtitle">Project 40 &mdash; Docker &middot; Kubernetes (Minikube) &middot; Ansible &middot; Prometheus &middot; AI Decision Engine</p>
+      </div>
+      <div class="meta-pills">
+        <span id="health-pill" class="pill ok">
+          <span id="health-icon" aria-hidden="true">&#x2714;</span>
+          <span id="health-label">HEALTHY</span>
+        </span>
+        <span class="pill">Pod: <code id="pod-name">loading...</code></span>
+        <span class="pill">v{{ app_version }}</span>
+      </div>
+    </header>
+
+    <main>
+      <section aria-label="Key telemetry metrics">
+        <div class="kpi-grid">
+          <article class="card">
+            <div class="kpi-label">Total Requests</div>
+            <div class="kpi-value" id="kpi-requests">0</div>
+            <div class="kpi-note" id="kpi-throughput">Rate: 0.0 req/s</div>
+          </article>
+          <article class="card">
+            <div class="kpi-label">5xx Error Rate</div>
+            <div class="kpi-value" id="kpi-errors">0.0%</div>
+            <div class="kpi-note" id="kpi-error-count">0 server errors</div>
+          </article>
+          <article class="card">
+            <div class="kpi-label">p95 Latency</div>
+            <div class="kpi-value" id="kpi-latency">0.0 ms</div>
+            <div class="kpi-note" id="kpi-avg-latency">Avg: 0.0 ms</div>
+          </article>
+          <article class="card">
+            <div class="kpi-label">Active Connections</div>
+            <div class="kpi-value" id="kpi-connections">0</div>
+            <div class="kpi-note" id="kpi-chaos">Chaos mode: off</div>
+          </article>
+        </div>
+      </section>
+
+      <div class="two-col">
+        <section class="card">
+          <h2>Closed-Loop OODA Architecture</h2>
+          <div class="ooda-flow">
+            <div class="ooda-step active" id="ooda-observe">
+              <strong>1. Observe</strong>
+              <span>Prometheus &amp; kubectl pod telemetry</span>
+            </div>
+            <div class="ooda-step" id="ooda-orient">
+              <strong>2. Orient</strong>
+              <span>Rule thresholds &amp; IsolationForest ML</span>
+            </div>
+            <div class="ooda-step" id="ooda-decide">
+              <strong>3. Decide</strong>
+              <span>Scale Up/Down, Restart, or Rollback</span>
+            </div>
+            <div class="ooda-step" id="ooda-act">
+              <strong>4. Act</strong>
+              <span>Ansible playbooks + HPA sync</span>
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <button type="button" class="primary" id="btn-load">Run CPU Load Surge</button>
+            <button type="button" class="danger" id="btn-chaos-on">Inject 5xx Faults (40%)</button>
+            <button type="button" id="btn-chaos-off">Clear Faults</button>
+            <button type="button" id="btn-refresh">Refresh Now</button>
+          </div>
+          <div class="status-banner" id="action-status" aria-live="polite">
+            Live telemetry polling every 2 seconds from /api/telemetry and /api/events.
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>Live Request Rate Trend (req/sec)</h2>
+          <div class="chart-wrap">
+            <svg class="sparkline" id="rps-chart" viewBox="0 0 480 130" role="img" aria-label="Request rate trend line chart">
+              <polyline id="rps-line" fill="none" stroke="var(--accent)" stroke-width="3" points="0,120 480,120"></polyline>
+            </svg>
+          </div>
+          <p class="kpi-note" id="chart-caption">Collecting live samples from Prometheus metrics registry...</p>
+        </section>
+      </div>
+
+      <section class="card">
+        <h2 id="events-heading">AI Decision Engine Action Log</h2>
+        <div tabindex="0" role="region" aria-labelledby="events-heading" class="table-wrapper">
+          <table>
+            <caption>Recent autonomous remediation, scaling, and anomaly events</caption>
+            <thead>
+              <tr>
+                <th scope="col">Time (UTC)</th>
+                <th scope="col">Action</th>
+                <th scope="col">Priority</th>
+                <th scope="col">Status</th>
+                <th scope="col">Reason &amp; Telemetry</th>
+              </tr>
+            </thead>
+            <tbody id="events-tbody">
+              <tr>
+                <td colspan="5">No AI Decision Engine events recorded yet. Run <code>ai-engine/main.py</code> to stream decisions here.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div>
+        <strong>Team:</strong>
+        {% for member in team %}
+          {{ member.name }} ({{ member.usn }}){% if not loop.last %} &middot; {% endif %}
+        {% endfor %}
+      </div>
+      <div>
+        Endpoints: <a href="/health">/health</a> &middot; <a href="/metrics">/metrics</a> &middot; <a href="/api/telemetry">/api/telemetry</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      let prevTotal = null;
+      let prev5xx = null;
+      let prevTime = null;
+      const rpsHistory = [];
+
+      const els = {
+        pod: document.getElementById("pod-name"),
+        healthPill: document.getElementById("health-pill"),
+        healthIcon: document.getElementById("health-icon"),
+        healthLabel: document.getElementById("health-label"),
+        reqs: document.getElementById("kpi-requests"),
+        rps: document.getElementById("kpi-throughput"),
+        errPct: document.getElementById("kpi-errors"),
+        errCount: document.getElementById("kpi-error-count"),
+        lat: document.getElementById("kpi-latency"),
+        avgLat: document.getElementById("kpi-avg-latency"),
+        conns: document.getElementById("kpi-connections"),
+        chaos: document.getElementById("kpi-chaos"),
+        status: document.getElementById("action-status"),
+        rpsLine: document.getElementById("rps-line"),
+        chartCaption: document.getElementById("chart-caption"),
+        eventsBody: document.getElementById("events-tbody"),
+      };
+
+      function renderSparkline(values) {
+        if (!values.length) return;
+        const width = 480;
+        const height = 120;
+        const maxVal = Math.max(5, ...values);
+        const step = values.length > 1 ? width / (values.length - 1) : width;
+        const pts = values.map((v, i) => {
+          const x = Math.round(i * step);
+          const y = Math.round(height - (v / maxVal) * (height - 14));
+          return `${x},${y}`;
+        });
+        els.rpsLine.setAttribute("points", pts.join(" "));
+        els.chartCaption.textContent = `Latest: ${values[values.length - 1].toFixed(1)} req/s | Peak in window: ${maxVal.toFixed(1)} req/s`;
+      }
+
+      async function pollTelemetry() {
+        try {
+          const res = await fetch("/api/telemetry");
+          const data = await res.json();
+          const now = Date.now() / 1000;
+
+          let currentErrPct = data.error_rate_pct;
+          if (prevTotal !== null && prev5xx !== null) {
+            const dTot = data.requests_total - prevTotal;
+            const d5xx = data.requests_5xx - prev5xx;
+            if (dTot > 0 && d5xx >= 0) {
+              currentErrPct = (d5xx / dTot) * 100.0;
+            }
+          }
+
+          els.pod.textContent = data.pod || "local";
+          els.reqs.textContent = data.requests_total.toLocaleString();
+          els.errPct.textContent = `${currentErrPct.toFixed(2)}%`;
+          els.errCount.textContent = `${data.requests_5xx} cumulative errors`;
+          els.lat.textContent = `${data.p95_latency_ms.toFixed(1)} ms`;
+          els.avgLat.textContent = `Avg: ${data.avg_latency_ms.toFixed(1)} ms`;
+          els.conns.textContent = String(data.active_connections);
+          els.chaos.textContent = data.chaos_enabled
+            ? `Chaos rate: ${(data.chaos_error_rate * 100).toFixed(0)}%`
+            : "Chaos mode: disabled";
+
+          if (currentErrPct > 10 || (data.chaos_enabled && data.chaos_error_rate > 0)) {
+            els.healthPill.className = "pill crit";
+            els.healthIcon.textContent = "✖";
+            els.healthLabel.textContent = "DEGRADED (5XX)";
+          } else if (data.p95_latency_ms > 500) {
+            els.healthPill.className = "pill warn";
+            els.healthIcon.textContent = "⚠";
+            els.healthLabel.textContent = "HIGH LATENCY";
+          } else {
+            els.healthPill.className = "pill ok";
+            els.healthIcon.textContent = "✔";
+            els.healthLabel.textContent = "HEALTHY";
+          }
+
+          if (prevTotal !== null && prevTime !== null) {
+            const dt = Math.max(0.5, now - prevTime);
+            const rps = Math.max(0, (data.requests_total - prevTotal) / dt);
+            els.rps.textContent = `Rate: ${rps.toFixed(1)} req/s`;
+            rpsHistory.push(rps);
+            if (rpsHistory.length > 30) rpsHistory.shift();
+            renderSparkline(rpsHistory);
+          }
+          prevTotal = data.requests_total;
+          prev5xx = data.requests_5xx;
+          prevTime = now;
+        } catch (err) {
+          els.status.textContent = `Telemetry refresh error: ${err.message}`;
+        }
+      }
+
+      async function pollEvents() {
+        try {
+          const res = await fetch("/api/events");
+          const data = await res.json();
+          const events = data.events || [];
+          if (!events.length) return;
+
+          els.eventsBody.replaceChildren();
+          for (const ev of events.slice(0, 12)) {
+            const tr = document.createElement("tr");
+
+            const tdTime = document.createElement("td");
+            tdTime.textContent = String(ev.timestamp || "").slice(11, 19) || String(ev.timestamp || "");
+
+            const tdAction = document.createElement("td");
+            const strong = document.createElement("strong");
+            strong.textContent = String(ev.action || "none").toUpperCase();
+            tdAction.appendChild(strong);
+
+            const tdPrio = document.createElement("td");
+            tdPrio.textContent = String(ev.priority || "info").toUpperCase();
+
+            const tdStatus = document.createElement("td");
+            tdStatus.textContent = ev.success ? "✔ OK" : "✖ FAILED";
+
+            const tdReason = document.createElement("td");
+            const m = ev.metrics || {};
+            const snap = m.cpu_usage !== undefined
+              ? ` [CPU: ${m.cpu_usage}%, Mem: ${m.memory_usage}%, Pods: ${m.pod_count}]`
+              : "";
+            tdReason.textContent = `${ev.reason || ""}${snap}`;
+
+            tr.append(tdTime, tdAction, tdPrio, tdStatus, tdReason);
+            els.eventsBody.appendChild(tr);
+          }
+        } catch (err) {
+          els.status.textContent = `Events refresh error: ${err.message}`;
+        }
+      }
+
+      document.getElementById("btn-load").addEventListener("click", async () => {
+        els.status.textContent = "Sending CPU stress request to POST /load...";
+        const res = await fetch("/load", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ duration: 0.5, intensity: 500 }),
+        });
+        const body = await res.json();
+        els.status.textContent = `CPU load completed in ${body.actual_duration_seconds}s (${body.iterations} iterations).`;
+        pollTelemetry();
+      });
+
+      document.getElementById("btn-chaos-on").addEventListener("click", async () => {
+        const res = await fetch("/chaos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ error_rate: 0.4 }),
+        });
+        const body = await res.json();
+        els.status.textContent = res.ok
+          ? `Chaos fault injection active at ${(body.error_rate * 100).toFixed(0)}%.`
+          : body.message;
+        pollTelemetry();
+      });
+
+      document.getElementById("btn-chaos-off").addEventListener("click", async () => {
+        const res = await fetch("/chaos", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ error_rate: 0.0 }),
+        });
+        const body = await res.json();
+        els.status.textContent = res.ok ? "Chaos fault injection cleared (0% error rate)." : body.message;
+        pollTelemetry();
+      });
+
+      document.getElementById("btn-refresh").addEventListener("click", () => {
+        pollTelemetry();
+        pollEvents();
+      });
+
+      pollTelemetry();
+      pollEvents();
+      setInterval(() => {
+        pollTelemetry();
+        pollEvents();
+      }, 2000);
+    })();
+  </script>
+</body>
+</html>

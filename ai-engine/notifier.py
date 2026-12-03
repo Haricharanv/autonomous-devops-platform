@@ -44,6 +44,7 @@ class Notifier:
 
         self.enabled = bool(notifications_cfg.get("enabled", True))
         self.slack_webhook = str(notifications_cfg.get("slack_webhook", "")).strip()
+        self.dashboard_url = str(notifications_cfg.get("dashboard_url", "")).strip().rstrip("/")
         raw_log_file = str(notifications_cfg.get("log_file", "ai_engine.log"))
         log_path = Path(raw_log_file)
         if not log_path.is_absolute():
@@ -196,6 +197,37 @@ class Notifier:
         except OSError as exc:
             logger.error("Failed to write to action log file %s: %s", self.log_file, exc)
 
+    def send_dashboard_event(self, decision: Any, result: Any) -> bool:
+        """Posts the decision event to the platform web dashboard /api/events endpoint."""
+        if not self.enabled or not self.dashboard_url:
+            return False
+
+        endpoint = (
+            self.dashboard_url
+            if self.dashboard_url.endswith("/api/events")
+            else f"{self.dashboard_url}/api/events"
+        )
+        payload = {
+            "timestamp": getattr(result, "timestamp", datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            "action": getattr(decision, "action", "none"),
+            "priority": getattr(decision, "priority", "info"),
+            "reason": getattr(decision, "reason", ""),
+            "success": getattr(result, "success", False),
+            "output": getattr(result, "output", ""),
+            "metrics": getattr(decision, "metrics_snapshot", {}),
+        }
+        try:
+            response = self.session.post(
+                endpoint,
+                json=payload,
+                headers={"Content-Type": "application/json"},
+                timeout=3.0,
+            )
+            return 200 <= response.status_code < 300
+        except requests.exceptions.RequestException as exc:
+            logger.debug("Dashboard webhook dispatch skipped: %s", exc)
+            return False
+
     def notify(self, decision: Any, result: Any) -> None:
         """Processes and sends all configured notifications for a decision and result.
 
@@ -205,6 +237,7 @@ class Notifier:
         """
         # Always record in local structured audit log
         self.log_action(decision, result)
+        self.send_dashboard_event(decision, result)
 
         # Do not spam external Slack notifications for no-action cycles
         action = getattr(decision, "action", "none").lower()

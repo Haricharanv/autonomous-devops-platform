@@ -328,3 +328,31 @@ def test_notifier_writes_structured_audit_log(tmp_path: Path) -> None:
     entry = json.loads(log_path.read_text(encoding="utf-8").strip())
     assert entry["action"] == "scale_up"
     assert entry["success"] is True
+
+
+def test_notifier_streams_event_to_dashboard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Notifier posts decision JSON to dashboard_url/api/events."""
+    notifier = Notifier({
+        "_config_dir": str(tmp_path),
+        "notifications": {
+            "enabled": True,
+            "slack_webhook": "",
+            "dashboard_url": "http://127.0.0.1:5000",
+            "log_file": "actions.log",
+        },
+    })
+    sent: Dict[str, Any] = {}
+
+    def fake_post(url: str, json: Dict[str, Any], headers: Dict[str, str], timeout: float):
+        sent["url"] = url
+        sent["payload"] = json
+        return MagicMock(status_code=201)
+
+    monkeypatch.setattr(notifier.session, "post", fake_post)
+    dec = Decision(action="rollback", reason="5xx > 10%", priority="critical", metrics_snapshot=_base_metrics())
+    res = MagicMock(success=True, action="rollback", output="Rolled back", timestamp="2026-01-01T00:00:00Z")
+
+    assert notifier.send_dashboard_event(dec, res) is True
+    assert sent["url"] == "http://127.0.0.1:5000/api/events"
+    assert sent["payload"]["action"] == "rollback"
+

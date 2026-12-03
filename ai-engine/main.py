@@ -161,6 +161,12 @@ def parse_arguments(args: Optional[list[str]] = None) -> argparse.Namespace:
         default=False,
         help="Enable detailed debug logging output.",
     )
+    parser.add_argument(
+        "--dashboard-url",
+        type=str,
+        default=None,
+        help="Optional base URL of the Flask dashboard to stream decision events.",
+    )
 
     return parser.parse_args(args)
 
@@ -183,6 +189,8 @@ def main() -> int:
 
     try:
         engine = DecisionEngine(config_path=str(config_path), dry_run=cli_args.dry_run)
+        if cli_args.dashboard_url:
+            engine.notifier.dashboard_url = cli_args.dashboard_url.strip().rstrip("/")
 
         if cli_args.once:
             logger.info("Executing single decision cycle (--once)...")

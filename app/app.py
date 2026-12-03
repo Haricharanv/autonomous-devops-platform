@@ -12,13 +12,14 @@ import logging
 import math
 import os
 import random
+import socket
 import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from flask import Flask, Response, g, jsonify, request
+from flask import Flask, Response, g, jsonify, render_template, request
 from flask_cors import CORS
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
@@ -30,6 +31,7 @@ from prometheus_client import (
     generate_latest,
     multiprocess,
 )
+from prometheus_client.parser import text_string_to_metric_families
 from werkzeug.exceptions import HTTPException
 
 # Configure standard structured logging
@@ -126,18 +128,126 @@ def _read_chaos_error_rate(state_path: Path) -> float:
     return 0.0
 
 
-def _write_chaos_error_rate(state_path: Path, error_rate: float) -> None:
-    """Persist shared fault-injection probability atomically for all workers."""
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix="chaos_", suffix=".json", dir=str(state_path.parent))
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    """Persist JSON atomically via temp file replacement."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="devops_", suffix=".json", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-            json.dump({"error_rate": error_rate}, tmp_file)
-        os.replace(tmp_name, state_path)
+            json.dump(payload, tmp_file)
+        os.replace(tmp_name, path)
     except Exception:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
         raise
+
+
+def _write_chaos_error_rate(state_path: Path, error_rate: float) -> None:
+    """Persist shared fault-injection probability atomically for all workers."""
+    _atomic_write_json(state_path, {"error_rate": error_rate})
+
+
+def _read_engine_events(events_path: Path) -> list[dict[str, Any]]:
+    """Read recent AI Decision Engine events from the shared event log file."""
+    try:
+        if events_path.is_file():
+            data = json.loads(events_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return []
+
+
+def _append_engine_event(events_path: Path, event: dict[str, Any], limit: int = 50) -> list[dict[str, Any]]:
+    """Append an AI Decision Engine event atomically and retain the newest entries."""
+    events = _read_engine_events(events_path)
+    events.insert(0, event)
+    trimmed = events[:limit]
+    _atomic_write_json(events_path, trimmed)
+    return trimmed
+
+
+def _collect_metrics_text() -> str:
+    """Render Prometheus metrics text across single-process or Gunicorn multiprocess mode."""
+    multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+    if multiproc_dir and os.path.isdir(multiproc_dir):
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)
+        return generate_latest(registry).decode("utf-8")
+    return generate_latest().decode("utf-8")
+
+
+def _summarize_metrics(metrics_text: str) -> dict[str, Any]:
+    """Summarize request counts, error rates, active connections, and p95 latency."""
+    total_reqs = 0.0
+    reqs_2xx = 0.0
+    reqs_4xx = 0.0
+    reqs_5xx = 0.0
+    active_conns = 0.0
+    dur_sum = 0.0
+    dur_count = 0.0
+    bucket_totals: dict[str, float] = {}
+
+    for family in text_string_to_metric_families(metrics_text):
+        for sample in family.samples:
+            if sample.name == "http_requests_total":
+                val = float(sample.value)
+                total_reqs += val
+                status = str(sample.labels.get("status", ""))
+                if status.startswith("2"):
+                    reqs_2xx += val
+                elif status.startswith("4"):
+                    reqs_4xx += val
+                elif status.startswith("5"):
+                    reqs_5xx += val
+            elif sample.name == "http_active_connections":
+                active_conns = float(sample.value)
+            elif sample.name == "http_request_duration_seconds_sum":
+                dur_sum += float(sample.value)
+            elif sample.name == "http_request_duration_seconds_count":
+                dur_count += float(sample.value)
+            elif sample.name == "http_request_duration_seconds_bucket":
+                le = str(sample.labels.get("le", "+Inf"))
+                bucket_totals[le] = bucket_totals.get(le, 0.0) + float(sample.value)
+
+    error_rate_pct = round((reqs_5xx / total_reqs) * 100.0, 2) if total_reqs > 0 else 0.0
+    avg_latency_ms = round((dur_sum / dur_count) * 1000.0, 2) if dur_count > 0 else 0.0
+
+    # Estimate p95 latency from cumulative histogram buckets
+    p95_ms = 0.0
+    total_obs = bucket_totals.get("+Inf", dur_count)
+    if total_obs > 0:
+        target = 0.95 * total_obs
+        numeric_buckets = sorted(
+            ((float(k), v) for k, v in bucket_totals.items() if k != "+Inf"),
+            key=lambda item: item[0],
+        )
+        prev_bound = 0.0
+        prev_count = 0.0
+        for bound, cum_count in numeric_buckets:
+            if cum_count >= target:
+                span = cum_count - prev_count
+                frac = (target - prev_count) / span if span > 0 else 0.0
+                p95_sec = prev_bound + (bound - prev_bound) * max(0.0, min(1.0, frac))
+                p95_ms = round(p95_sec * 1000.0, 2)
+                break
+            prev_bound = bound
+            prev_count = cum_count
+        else:
+            if numeric_buckets:
+                p95_ms = round(numeric_buckets[-1][0] * 1000.0, 2)
+
+    return {
+        "requests_total": int(total_reqs),
+        "requests_2xx": int(reqs_2xx),
+        "requests_4xx": int(reqs_4xx),
+        "requests_5xx": int(reqs_5xx),
+        "error_rate_pct": error_rate_pct,
+        "avg_latency_ms": avg_latency_ms,
+        "p95_latency_ms": p95_ms,
+        "active_connections": int(round(active_conns)),
+    }
 
 
 def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
@@ -153,11 +263,13 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
 
     # Default configuration
     chaos_default_path = str(Path(tempfile.gettempdir()) / "devops_chaos_state.json")
+    events_default_path = str(Path(tempfile.gettempdir()) / "devops_engine_events.json")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "devops-platform-secret-key-default"),
         JSON_SORT_KEYS=False,
         ENABLE_CHAOS=_is_truthy(os.environ.get("ENABLE_CHAOS", "false")),
         CHAOS_STATE_FILE=os.environ.get("CHAOS_STATE_FILE", chaos_default_path),
+        EVENTS_FILE=os.environ.get("EVENTS_FILE", events_default_path),
     )
 
     if test_config is not None:
@@ -232,10 +344,14 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
             "status": "online",
             "endpoints": {
                 "root": "/",
+                "dashboard": "/dashboard",
                 "health": "/health",
                 "info": "/info",
                 "metrics": "/metrics",
+                "telemetry": "/api/telemetry",
+                "events": "/api/events",
                 "load": "/load",
+                "chaos": "/chaos",
                 "ready": "/ready",
                 "live": "/live",
             },
@@ -272,12 +388,73 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
 
         Aggregates across all Gunicorn workers when PROMETHEUS_MULTIPROC_DIR is set.
         """
-        multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
-        if multiproc_dir and os.path.isdir(multiproc_dir):
-            registry = CollectorRegistry()
-            multiprocess.MultiProcessCollector(registry)
-            return Response(generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
-        return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
+        return Response(_collect_metrics_text(), mimetype=CONTENT_TYPE_LATEST)
+
+    @app.route("/dashboard", methods=["GET"])
+    def dashboard() -> str:
+        """Render the interactive live Autonomous DevOps Control Center UI."""
+        return render_template(
+            "dashboard.html",
+            app_name=APP_NAME,
+            app_version=APP_VERSION,
+            team=TEAM_MEMBERS,
+        )
+
+    @app.route("/api/telemetry", methods=["GET"])
+    def api_telemetry() -> tuple[Response, int]:
+        """Return parsed Prometheus metrics and platform status as JSON."""
+        summary = _summarize_metrics(_collect_metrics_text())
+        chaos_enabled = _is_truthy(app.config.get("ENABLE_CHAOS", False))
+        state_path = Path(str(app.config.get("CHAOS_STATE_FILE", chaos_default_path)))
+        events_path = Path(str(app.config.get("EVENTS_FILE", events_default_path)))
+        events = _read_engine_events(events_path)
+
+        return jsonify({
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "pod": os.environ.get("POD_NAME") or os.environ.get("HOSTNAME") or socket.gethostname(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "chaos_enabled": chaos_enabled,
+            "chaos_error_rate": _read_chaos_error_rate(state_path) if chaos_enabled else 0.0,
+            "events_count": len(events),
+            "latest_event": events[0] if events else None,
+            **summary,
+        }), 200
+
+    @app.route("/api/events", methods=["GET", "POST"])
+    def api_events() -> tuple[Response, int]:
+        """List or ingest AI Decision Engine actions for live dashboard visibility."""
+        events_path = Path(str(app.config.get("EVENTS_FILE", events_default_path)))
+
+        if request.method == "GET":
+            return jsonify({"events": _read_engine_events(events_path)}), 200
+
+        if not request.is_json:
+            return jsonify({
+                "error": "Bad Request",
+                "message": "Content-Type must be application/json",
+                "status_code": 400,
+            }), 400
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({
+                "error": "Bad Request",
+                "message": "JSON request body must be an object",
+                "status_code": 400,
+            }), 400
+
+        event = {
+            "timestamp": str(payload.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+            "action": str(payload.get("action", "none")),
+            "priority": str(payload.get("priority", "info")),
+            "reason": str(payload.get("reason", "")),
+            "success": bool(payload.get("success", True)),
+            "output": str(payload.get("output", "")),
+            "metrics": payload.get("metrics") if isinstance(payload.get("metrics"), dict) else {},
+        }
+        updated = _append_engine_event(events_path, event)
+        return jsonify({"status": "recorded", "event": event, "total": len(updated)}), 201
 
     @app.route("/ready", methods=["GET"])
     def ready() -> Response:

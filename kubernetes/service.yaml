@@ -10,6 +10,7 @@ metadata:
     app.kubernetes.io/component: backend
 spec:
   type: NodePort
+  sessionAffinity: ClientIP
   selector:
     app: devops-demo-app
   ports:

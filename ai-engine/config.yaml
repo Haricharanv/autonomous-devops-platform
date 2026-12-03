@@ -29,6 +29,7 @@ actions:
 notifications:
   enabled: true
   slack_webhook: ""
+  dashboard_url: ""
   log_file: "ai_engine.log"
 
 ml:

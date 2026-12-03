@@ -479,3 +479,59 @@ def test_chaos_validation_errors(tmp_path: Path) -> None:
     assert chaos_client.post("/chaos", json={"error_rate": 1.5}).status_code == 400
     assert chaos_client.post("/chaos", json={"error_rate": True}).status_code == 400
 
+
+# -----------------------------------------------------------------------------
+# Dashboard, Telemetry & Engine Events Tests
+# -----------------------------------------------------------------------------
+
+def test_dashboard_and_telemetry_endpoints(tmp_path: Path) -> None:
+    """Test GET /dashboard renders UI HTML and /api/telemetry summarizes metrics."""
+    events_file = tmp_path / "events.json"
+    dash_app = create_app({
+        "TESTING": True,
+        "EVENTS_FILE": str(events_file),
+        "CHAOS_STATE_FILE": str(tmp_path / "chaos.json"),
+    })
+    dash_client = dash_app.test_client()
+
+    page = dash_client.get("/dashboard")
+    assert page.status_code == 200
+    assert "Autonomous DevOps Control Center" in page.get_data(as_text=True)
+
+    dash_client.get("/health")
+    telemetry = dash_client.get("/api/telemetry")
+    assert telemetry.status_code == 200
+    data = telemetry.get_json()
+    assert data["app"] == APP_NAME
+    assert data["requests_total"] >= 1
+    assert "p95_latency_ms" in data
+
+
+def test_events_api_records_and_lists_decisions(tmp_path: Path) -> None:
+    """Test POST /api/events and GET /api/events persist and retrieve engine events."""
+    events_file = tmp_path / "events.json"
+    ev_app = create_app({
+        "TESTING": True,
+        "EVENTS_FILE": str(events_file),
+    })
+    ev_client = ev_app.test_client()
+
+    assert ev_client.get("/api/events").get_json() == {"events": []}
+    assert ev_client.post("/api/events", data="bad", content_type="text/plain").status_code == 400
+
+    res = ev_client.post(
+        "/api/events",
+        json={
+            "action": "scale_up",
+            "priority": "high",
+            "reason": "High CPU: 88%",
+            "success": True,
+            "metrics": {"cpu_usage": 88.0, "pod_count": 2},
+        },
+    )
+    assert res.status_code == 201
+    listed = ev_client.get("/api/events").get_json()["events"]
+    assert len(listed) == 1
+    assert listed[0]["action"] == "scale_up"
+
+
