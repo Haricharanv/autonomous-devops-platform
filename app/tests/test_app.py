@@ -155,6 +155,7 @@ def test_metrics_endpoint_exposition(client: FlaskClient) -> None:
     metrics_text = response.get_data(as_text=True)
     assert "http_requests_total" in metrics_text
     assert "http_request_duration_seconds" in metrics_text
+    assert "http_active_connections" in metrics_text
     assert "app_up 1.0" in metrics_text
 
 
@@ -421,3 +422,60 @@ def test_wsgi_main_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     runpy.run_path(str(Path(wsgi.__file__)), run_name="__main__")
     assert called.get("port") == 5000
     assert called.get("host") == "0.0.0.0"
+
+
+# -----------------------------------------------------------------------------
+# Chaos / Fault Injection Tests
+# -----------------------------------------------------------------------------
+
+def test_chaos_disabled_by_default(client: FlaskClient) -> None:
+    """Test POST /chaos returns 403 when ENABLE_CHAOS is disabled."""
+    get_res = client.get("/chaos")
+    assert get_res.status_code == 200
+    assert get_res.get_json() == {"enabled": False, "error_rate": 0.0}
+
+    post_res = client.post("/chaos", json={"error_rate": 0.5})
+    assert post_res.status_code == 403
+
+
+def test_chaos_fault_injection_and_reset(tmp_path: Path) -> None:
+    """Test chaos fault injection triggers 500 on workload routes but keeps probes healthy."""
+    state_file = tmp_path / "chaos.json"
+    chaos_app = create_app({
+        "TESTING": True,
+        "ENABLE_CHAOS": True,
+        "CHAOS_STATE_FILE": str(state_file),
+    })
+    chaos_client = chaos_app.test_client()
+
+    # Enable 100% fault injection
+    enable_res = chaos_client.post("/chaos", json={"error_rate": 1.0})
+    assert enable_res.status_code == 200
+    assert enable_res.get_json()["error_rate"] == 1.0
+
+    # Workload endpoint fails with 500 while probes remain healthy
+    assert chaos_client.get("/info").status_code == 500
+    assert chaos_client.get("/health").status_code == 200
+    assert chaos_client.get("/ready").status_code == 200
+    assert chaos_client.get("/live").status_code == 200
+
+    # Reset chaos rate back to 0.0
+    reset_res = chaos_client.post("/chaos", json={"error_rate": 0.0})
+    assert reset_res.status_code == 200
+    assert chaos_client.get("/info").status_code == 200
+
+
+def test_chaos_validation_errors(tmp_path: Path) -> None:
+    """Test POST /chaos rejects malformed or out-of-range error_rate inputs."""
+    chaos_app = create_app({
+        "TESTING": True,
+        "ENABLE_CHAOS": True,
+        "CHAOS_STATE_FILE": str(tmp_path / "chaos.json"),
+    })
+    chaos_client = chaos_app.test_client()
+
+    assert chaos_client.post("/chaos", data="rate=1", content_type="text/plain").status_code == 400
+    assert chaos_client.post("/chaos", json={}).status_code == 400
+    assert chaos_client.post("/chaos", json={"error_rate": 1.5}).status_code == 400
+    assert chaos_client.post("/chaos", json={"error_rate": True}).status_code == 400
+

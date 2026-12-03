@@ -44,11 +44,15 @@ class Notifier:
 
         self.enabled = bool(notifications_cfg.get("enabled", True))
         self.slack_webhook = str(notifications_cfg.get("slack_webhook", "")).strip()
-        self.log_file = str(notifications_cfg.get("log_file", "ai_engine.log"))
+        raw_log_file = str(notifications_cfg.get("log_file", "ai_engine.log"))
+        log_path = Path(raw_log_file)
+        if not log_path.is_absolute():
+            config_dir = Path(config.get("_config_dir", Path(__file__).resolve().parent))
+            log_path = (config_dir / log_path).resolve()
+        self.log_file = str(log_path)
         self.session = requests.Session()
 
         # Ensure directory for log file exists
-        log_path = Path(self.log_file)
         if log_path.parent and not log_path.parent.exists():
             log_path.parent.mkdir(parents=True, exist_ok=True)
 

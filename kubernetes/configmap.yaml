@@ -12,3 +12,4 @@ data:
   APP_ENV: "production"
   LOG_LEVEL: "INFO"
   METRICS_ENABLED: "true"
+  ENABLE_CHAOS: "false"

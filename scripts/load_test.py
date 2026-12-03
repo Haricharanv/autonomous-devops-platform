@@ -164,13 +164,24 @@ def calculate_dynamic_intensity(elapsed: float, duration: float, min_intensity: 
     return max(1, int(round(intensity)))
 
 
+def resolve_http_method(base_url: str, method_arg: str) -> str:
+    """Resolve HTTP method; defaults to POST when targeting /load and GET otherwise."""
+    method = method_arg.upper()
+    if method != "AUTO":
+        return method
+    path = urllib.parse.urlparse(base_url).path.rstrip("/")
+    return "POST" if path.endswith("/load") else "GET"
+
+
 def worker_task(base_url: str, stop_event: threading.Event, start_time: float,
                 duration: float, min_intensity: int, max_intensity: int,
-                timeout: float, collector: MetricsCollector):
+                timeout: float, collector: MetricsCollector,
+                method: str = "AUTO", req_duration: float = 0.02):
     """
     Continuous worker loop that sends HTTP requests with dynamic intensity until stopped.
     """
     parsed_base = urllib.parse.urlparse(base_url)
+    http_method = resolve_http_method(base_url, method)
 
     while not stop_event.is_set():
         current_time = time.perf_counter()
@@ -180,20 +191,32 @@ def worker_task(base_url: str, stop_event: threading.Event, start_time: float,
 
         intensity = calculate_dynamic_intensity(elapsed, duration, min_intensity, max_intensity)
 
-        # Inject intensity parameter into query string
-        query_params = urllib.parse.parse_qs(parsed_base.query)
-        query_params["intensity"] = [str(intensity)]
-        query_params["load"] = ["true"]
-        new_query = urllib.parse.urlencode(query_params, doseq=True)
-        target_url = urllib.parse.urlunparse(parsed_base._replace(query=new_query))
+        headers = {
+            "User-Agent": "Autonomous-DevOps-LoadTester/1.0",
+            "Accept": "application/json, text/plain, */*",
+        }
+        body_bytes = None
+        target_url = base_url
+
+        if http_method == "POST":
+            headers["Content-Type"] = "application/json"
+            body_bytes = json.dumps({
+                "duration": req_duration,
+                "intensity": max(1, min(10000, intensity)),
+            }).encode("utf-8")
+        else:
+            # Inject intensity parameter into query string for GET requests
+            query_params = urllib.parse.parse_qs(parsed_base.query)
+            query_params["intensity"] = [str(intensity)]
+            query_params["load"] = ["true"]
+            new_query = urllib.parse.urlencode(query_params, doseq=True)
+            target_url = urllib.parse.urlunparse(parsed_base._replace(query=new_query))
 
         req = urllib.request.Request(
             target_url,
-            headers={
-                "User-Agent": "Autonomous-DevOps-LoadTester/1.0",
-                "Accept": "application/json, text/plain, */*",
-            },
-            method="GET",
+            data=body_bytes,
+            headers=headers,
+            method=http_method,
         )
 
         req_start = time.perf_counter()
@@ -273,7 +296,8 @@ def print_summary_report(stats: dict, target_url: str, concurrency: int,
 
     def print_row(key: str, val: str, color: str = c.WHITE):
         line = f"  {c.BOLD}{key:<26}{c.RESET} : {color}{val}{c.RESET}"
-        pad = w - 4 - len(key) - 3 - len(str(val))
+        displayed_key_len = max(26, len(key))
+        pad = (w - 2) - 2 - displayed_key_len - 3 - len(str(val))
         print(c.PURPLE + "║" + c.RESET + line + (" " * max(0, pad)) + c.PURPLE + "║" + c.RESET)
 
     print_row("Target Endpoint", target_url, c.CYAN)
@@ -326,7 +350,9 @@ def print_summary_report(stats: dict, target_url: str, concurrency: int,
         verdict = "FAILED: Elevated error rate detected; cluster autoscaling recommended"
         v_color = c.BOLD + c.RED
 
-    print(c.PURPLE + "║" + c.RESET + f"  Verdict : {v_color}{verdict}{c.RESET}".ljust(w + 7) + c.PURPLE + "║" + c.RESET)
+    plain_verdict = f"  Verdict : {verdict}"
+    v_pad = max(0, (w - 2) - len(plain_verdict))
+    print(c.PURPLE + "║" + c.RESET + f"  Verdict : {v_color}{verdict}{c.RESET}" + (" " * v_pad) + c.PURPLE + "║" + c.RESET)
     print(c.BOLD + c.PURPLE + "╚" + "═" * (w - 2) + "╝" + c.RESET + "\n")
 
 
@@ -338,8 +364,21 @@ def main():
     parser.add_argument(
         "--url", "-u",
         type=str,
-        default="http://localhost:8080/load",
+        default="http://localhost:5000/load",
         help="Target HTTP endpoint to stress test",
+    )
+    parser.add_argument(
+        "--method", "-m",
+        type=str,
+        choices=["AUTO", "GET", "POST", "auto", "get", "post"],
+        default="AUTO",
+        help="HTTP method to send (AUTO selects POST for /load, GET otherwise)",
+    )
+    parser.add_argument(
+        "--req-duration",
+        type=float,
+        default=0.02,
+        help="Per-request CPU stress duration in seconds for POST /load",
     )
     parser.add_argument(
         "--duration", "-d",
@@ -421,6 +460,8 @@ def main():
                 args.intensity_max,
                 args.timeout,
                 collector,
+                args.method,
+                args.req_duration,
             )
             for _ in range(args.concurrency)
         ]

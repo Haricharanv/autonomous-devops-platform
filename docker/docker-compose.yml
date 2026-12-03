@@ -6,8 +6,8 @@ services:
   # ============================================================================
   app:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile
+      context: ../app
+      dockerfile: ../docker/Dockerfile
     image: devops-platform-app:1.0.0
     container_name: devops-platform-app
     ports:
@@ -17,6 +17,7 @@ services:
       - PYTHONUNBUFFERED=1
       - PORT=5000
       - GUNICORN_WORKERS=4
+      - ENABLE_CHAOS=false
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:5000/health || python3 -c \"import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:5000/health').getcode() == 200 else 1)\" || exit 1"]
@@ -51,6 +52,7 @@ services:
       - "--web.enable-lifecycle"
     volumes:
       - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       - prometheus_data:/prometheus
     restart: unless-stopped
     depends_on:

@@ -5,9 +5,9 @@
   gather_facts: false
 
   vars:
-    kubeconfig_path: "/home/haricharanv/.kube/config"
-    app_namespace: "devops-platform"
-    app_name: "devops-demo-app"
+    kubeconfig_file: "{{ kubeconfig | default(lookup('env', 'KUBECONFIG') or (lookup('env', 'HOME') ~ '/.kube/config'), true) }}"
+    target_namespace: "{{ app_namespace | default('devops-platform', true) }}"
+    target_app: "{{ app_name | default('devops-demo-app', true) }}"
     revision: "previous"
     rollout_timeout: "180s"
 
@@ -21,66 +21,66 @@
 
     - name: Verify Kubernetes cluster connectivity
       ansible.builtin.command:
-        cmd: "kubectl cluster-info --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl cluster-info --kubeconfig={{ kubeconfig_file }}"
       register: cluster_connectivity
       changed_when: false
       failed_when: cluster_connectivity.rc != 0
 
     - name: Fetch current rollout history before rollback
       ansible.builtin.command:
-        cmd: "kubectl rollout history deployment/{{ app_name }} -n {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl rollout history deployment/{{ target_app }} -n {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
       register: pre_rollback_history
       changed_when: false
 
     - name: Rollback deployment to previous revision
       ansible.builtin.command:
-        cmd: "kubectl rollout undo deployment/{{ app_name }} -n {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
-      when: (revision | lower) in ['previous', '', '0', 'none']
+        cmd: "kubectl rollout undo deployment/{{ target_app }} -n {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
+      when: (revision | string | lower) in ['previous', '', '0', 'none']
       register: undo_previous_result
       changed_when: "'rolled back' in undo_previous_result.stdout or undo_previous_result.rc == 0"
 
     - name: Rollback deployment to specific revision
       ansible.builtin.command:
-        cmd: "kubectl rollout undo deployment/{{ app_name }} --to-revision={{ revision }} -n {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
-      when: (revision | lower) not in ['previous', '', '0', 'none']
+        cmd: "kubectl rollout undo deployment/{{ target_app }} --to-revision={{ revision }} -n {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
+      when: (revision | string | lower) not in ['previous', '', '0', 'none']
       register: undo_revision_result
       changed_when: "'rolled back' in undo_revision_result.stdout or undo_revision_result.rc == 0"
 
     - name: Wait for rollback rollout to complete
       ansible.builtin.command:
-        cmd: "kubectl rollout status deployment/{{ app_name }} -n {{ app_namespace }} --timeout={{ rollout_timeout }} --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl rollout status deployment/{{ target_app }} -n {{ target_namespace }} --timeout={{ rollout_timeout }} --kubeconfig={{ kubeconfig_file }}"
       register: rollback_status
       changed_when: false
 
     - name: Verify pods are running after rollback
       ansible.builtin.command:
-        cmd: "kubectl get pods -n {{ app_namespace }} -l app={{ app_name }} -o jsonpath='{.items[*].status.phase}' --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get pods -n {{ target_namespace }} -l app={{ target_app }} -o jsonpath='{.items[*].status.phase}' --kubeconfig={{ kubeconfig_file }}"
       register: pod_phases
       changed_when: false
       failed_when: "'Running' not in pod_phases.stdout"
 
     - name: Verify pod containers are healthy and ready
       ansible.builtin.command:
-        cmd: "kubectl get pods -n {{ app_namespace }} -l app={{ app_name }} -o jsonpath='{.items[*].status.containerStatuses[*].ready}' --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get pods -n {{ target_namespace }} -l app={{ target_app }} -o jsonpath='{.items[*].status.containerStatuses[*].ready}' --kubeconfig={{ kubeconfig_file }}"
       register: container_readiness
       changed_when: false
       failed_when: "'false' in container_readiness.stdout or container_readiness.stdout == ''"
 
     - name: Retrieve updated rollout history
       ansible.builtin.command:
-        cmd: "kubectl rollout history deployment/{{ app_name }} -n {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl rollout history deployment/{{ target_app }} -n {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
       register: post_rollback_history
       changed_when: false
 
     - name: Retrieve updated deployment status
       ansible.builtin.command:
-        cmd: "kubectl get deployment {{ app_name }} -n {{ app_namespace }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get deployment {{ target_app }} -n {{ target_namespace }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: deployment_info
       changed_when: false
 
     - name: Retrieve pod list after rollback
       ansible.builtin.command:
-        cmd: "kubectl get pods -n {{ app_namespace }} -l app={{ app_name }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get pods -n {{ target_namespace }} -l app={{ target_app }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: pods_info
       changed_when: false
 
@@ -90,8 +90,8 @@
           - "========================================================"
           - "             ROLLBACK SUCCESSFUL                        "
           - "========================================================"
-          - "Application:      {{ app_name }}"
-          - "Namespace:        {{ app_namespace }}"
+          - "Application:      {{ target_app }}"
+          - "Namespace:        {{ target_namespace }}"
           - "Target Revision:  {{ revision }}"
           - "Rollout Status:   {{ rollback_status.stdout }}"
           - "--------------------------------------------------------"

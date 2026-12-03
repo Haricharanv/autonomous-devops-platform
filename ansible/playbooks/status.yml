@@ -5,9 +5,9 @@
   gather_facts: false
 
   vars:
-    kubeconfig_path: "/home/haricharanv/.kube/config"
-    app_namespace: "devops-platform"
-    app_name: "devops-demo-app"
+    kubeconfig_file: "{{ kubeconfig | default(lookup('env', 'KUBECONFIG') or (lookup('env', 'HOME') ~ '/.kube/config'), true) }}"
+    target_namespace: "{{ app_namespace | default('devops-platform', true) }}"
+    target_app: "{{ app_name | default('devops-demo-app', true) }}"
 
   tasks:
     - name: Check if kubectl executable is available
@@ -19,63 +19,63 @@
 
     - name: Verify Kubernetes cluster connectivity
       ansible.builtin.command:
-        cmd: "kubectl cluster-info --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl cluster-info --kubeconfig={{ kubeconfig_file }}"
       register: cluster_connectivity
       changed_when: false
       failed_when: cluster_connectivity.rc != 0
 
     - name: Verify application namespace exists
       ansible.builtin.command:
-        cmd: "kubectl get namespace {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get namespace {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
       register: namespace_check
       changed_when: false
       failed_when: false
 
     - name: Get deployment status
       ansible.builtin.command:
-        cmd: "kubectl get deployment {{ app_name }} -n {{ app_namespace }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get deployment {{ target_app }} -n {{ target_namespace }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: deployment_status
       changed_when: false
       failed_when: false
 
     - name: Get pod status
       ansible.builtin.command:
-        cmd: "kubectl get pods -n {{ app_namespace }} -l app={{ app_name }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get pods -n {{ target_namespace }} -l app={{ target_app }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: pod_status
       changed_when: false
       failed_when: false
 
     - name: Get service information
       ansible.builtin.command:
-        cmd: "kubectl get svc -n {{ app_namespace }} -l app={{ app_name }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get svc -n {{ target_namespace }} -l app={{ target_app }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: service_status
       changed_when: false
       failed_when: false
 
     - name: Get service endpoints
       ansible.builtin.command:
-        cmd: "kubectl get endpoints -n {{ app_namespace }} -l app={{ app_name }} -o wide --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get endpoints -n {{ target_namespace }} -l app={{ target_app }} -o wide --kubeconfig={{ kubeconfig_file }}"
       register: endpoints_status
       changed_when: false
       failed_when: false
 
     - name: Get Minikube service URL
       ansible.builtin.command:
-        cmd: "minikube service {{ app_name }} -n {{ app_namespace }} --url"
+        cmd: "minikube service {{ target_app }} -n {{ target_namespace }} --url"
       register: minikube_service_url
       changed_when: false
       failed_when: false
 
     - name: Get HPA status
       ansible.builtin.command:
-        cmd: "kubectl get hpa -n {{ app_namespace }} --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get hpa -n {{ target_namespace }} --kubeconfig={{ kubeconfig_file }}"
       register: hpa_status
       changed_when: false
       failed_when: false
 
     - name: Get recent namespace events
       ansible.builtin.command:
-        cmd: "kubectl get events -n {{ app_namespace }} --sort-by='.metadata.creationTimestamp' --kubeconfig={{ kubeconfig_path }}"
+        cmd: "kubectl get events -n {{ target_namespace }} --sort-by='.metadata.creationTimestamp' --kubeconfig={{ kubeconfig_file }}"
       register: recent_events
       changed_when: false
       failed_when: false
@@ -86,8 +86,8 @@
           - "================================================================================"
           - "             INTELLIGENT AUTONOMOUS DEVOPS PLATFORM STATUS REPORT               "
           - "================================================================================"
-          - "Application:     {{ app_name }}"
-          - "Namespace:       {{ app_namespace }}"
+          - "Application:     {{ target_app }}"
+          - "Namespace:       {{ target_namespace }}"
           - "Service URL:     {{ minikube_service_url.stdout if (minikube_service_url.rc == 0 and minikube_service_url.stdout != '') else 'N/A' }}"
           - "--------------------------------------------------------------------------------"
           - "[1] DEPLOYMENT STATUS:"

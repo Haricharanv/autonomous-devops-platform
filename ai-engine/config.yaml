@@ -1,6 +1,7 @@
 prometheus:
   url: "http://localhost:9090"
   query_interval: 30  # seconds
+  k8s_fallback: true  # Fall back to kubectl top/get when Prometheus is unreachable
 
 thresholds:
   cpu_high: 80
@@ -16,6 +17,7 @@ scaling:
   scale_up_count: 2
   scale_down_count: 1
   cooldown_period: 300  # seconds
+  sync_hpa: true        # Keep HPA minReplicas aligned when scaling up/down
 
 actions:
   kubectl_path: "kubectl"

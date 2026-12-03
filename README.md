@@ -43,10 +43,11 @@ Developer → Git Push → GitHub Actions (test/build/scan)
 ```
 PBL_DEVOPS/
 ├── app/                        # Flask application
-│   ├── app.py                  # REST API (/health, /info, /load, /metrics, /ready, /live)
+│   ├── app.py                  # REST API (/health, /info, /load, /metrics, /ready, /live, /chaos)
+│   ├── gunicorn.conf.py        # Gunicorn hooks for multiprocess Prometheus cleanup
 │   ├── requirements.txt
 │   ├── wsgi.py                 # Gunicorn entry point
-│   └── tests/                  # 33 pytest test cases
+│   └── tests/                  # 36 pytest test cases
 ├── docker/
 │   ├── Dockerfile              # Multi-stage build, non-root user
 │   ├── .dockerignore
@@ -83,7 +84,8 @@ PBL_DEVOPS/
 │   ├── notifier.py             # Slack/email alerts
 │   ├── anomaly_detector.py     # Isolation Forest anomaly detection
 │   ├── main.py                 # CLI entry point
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── tests/                  # Decision engine unit tests
 ├── .github/workflows/
 │   └── ci-cd.yml               # Test → Build → Scan → Deploy
 ├── scripts/
@@ -120,7 +122,7 @@ PBL_DEVOPS/
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/<your-username>/PBL_DEVOPS.git
+git clone https://github.com/Haricharanv/PBL_DEVOPS.git
 cd PBL_DEVOPS
 
 # 2. Run setup script (installs tools, starts Minikube)
@@ -137,15 +139,15 @@ ansible-playbook playbooks/deploy.yml
 
 # 5. Check status
 ansible-playbook playbooks/status.yml
+cd ..
 
-# 6. Run load test
+# 6. Run load test (targets POST /load)
 SERVICE_URL=$(minikube service devops-demo-app -n devops-platform --url)
-python3 scripts/load_test.py --url $SERVICE_URL --duration 30 --concurrency 10
+python3 scripts/load_test.py --url "${SERVICE_URL}/load" --duration 30 --concurrency 10
 
-# 7. Start the decision engine
-cd ai-engine
-pip install -r requirements.txt
-python main.py --config config.yaml --once --dry-run
+# 7. Start the decision engine (queries Prometheus or falls back to kubectl)
+pip install -r ai-engine/requirements.txt
+python3 ai-engine/main.py --config ai-engine/config.yaml --once --dry-run
 ```
 
 ### Ansible Playbook Usage
@@ -177,6 +179,7 @@ ansible-playbook playbooks/status.yml
 | GET | `/ready` | Readiness probe |
 | GET | `/live` | Liveness probe |
 | POST | `/load` | CPU stress test (`{"duration": N, "intensity": N}`) |
+| GET/POST | `/chaos` | Controlled fault injection (requires `ENABLE_CHAOS=true`) |
 | GET | `/metrics` | Prometheus metrics |
 
 ## Troubleshooting

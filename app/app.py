@@ -7,11 +7,15 @@ CORS support, structured logging, and Prometheus metrics exposition.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
+import random
+import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
 from flask import Flask, Response, g, jsonify, request
@@ -19,10 +23,12 @@ from flask_cors import CORS
 from prometheus_client import (
     CONTENT_TYPE_LATEST,
     REGISTRY,
+    CollectorRegistry,
     Counter,
     Gauge,
     Histogram,
     generate_latest,
+    multiprocess,
 )
 from werkzeug.exceptions import HTTPException
 
@@ -88,8 +94,50 @@ APP_UP = _get_or_create_metric(
     Gauge,
     "app_up",
     "Operational state of the application (1 = up, 0 = down)",
+    multiprocess_mode="livemax",
 )
 APP_UP.set(1)
+
+# Gauge tracking active in-flight HTTP requests across endpoints
+ACTIVE_CONNECTIONS = _get_or_create_metric(
+    Gauge,
+    "http_active_connections",
+    "Current number of active in-flight HTTP requests",
+    multiprocess_mode="livesum",
+)
+
+
+def _is_truthy(val: Any) -> bool:
+    """Convert env/config values into a boolean."""
+    if isinstance(val, bool):
+        return val
+    return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _read_chaos_error_rate(state_path: Path) -> float:
+    """Read shared fault-injection probability from the state file."""
+    try:
+        if state_path.is_file():
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            rate = float(data.get("error_rate", 0.0))
+            return max(0.0, min(1.0, rate))
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0.0
+
+
+def _write_chaos_error_rate(state_path: Path, error_rate: float) -> None:
+    """Persist shared fault-injection probability atomically for all workers."""
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="chaos_", suffix=".json", dir=str(state_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            json.dump({"error_rate": error_rate}, tmp_file)
+        os.replace(tmp_name, state_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
 
 
 def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
@@ -104,9 +152,12 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
     app = Flask(__name__)
 
     # Default configuration
+    chaos_default_path = str(Path(tempfile.gettempdir()) / "devops_chaos_state.json")
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY", "devops-platform-secret-key-default"),
         JSON_SORT_KEYS=False,
+        ENABLE_CHAOS=_is_truthy(os.environ.get("ENABLE_CHAOS", "false")),
+        CHAOS_STATE_FILE=os.environ.get("CHAOS_STATE_FILE", chaos_default_path),
     )
 
     if test_config is not None:
@@ -117,9 +168,26 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
 
     # Request Lifecycle Hooks for Metrics and Logging
     @app.before_request
-    def before_request_hook() -> None:
-        """Record the start time before handling an incoming request."""
+    def before_request_hook() -> tuple[Response, int] | None:
+        """Record start time, increment active connections, and apply optional chaos."""
         g.start_time = time.perf_counter()
+        ACTIVE_CONNECTIONS.inc()
+        g._active_conn_counted = True
+
+        # Only inject faults on workload endpoints when chaos mode is explicitly enabled
+        if (
+            _is_truthy(app.config.get("ENABLE_CHAOS", False))
+            and request.endpoint in ("index", "info", "load")
+        ):
+            state_path = Path(str(app.config.get("CHAOS_STATE_FILE", chaos_default_path)))
+            rate = _read_chaos_error_rate(state_path)
+            if rate > 0.0 and random.random() < rate:
+                return jsonify({
+                    "error": "Internal Server Error",
+                    "message": "Simulated fault injected via chaos configuration",
+                    "status_code": 500,
+                }), 500
+        return None
 
     @app.after_request
     def after_request_hook(response: Response) -> Response:
@@ -142,6 +210,13 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
                 request.remote_addr,
             )
         return response
+
+    @app.teardown_request
+    def teardown_request_hook(exc: BaseException | None) -> None:
+        """Decrement active connection gauge once the request completes."""
+        if getattr(g, "_active_conn_counted", False):
+            ACTIVE_CONNECTIONS.dec()
+            g._active_conn_counted = False
 
     # -------------------------------------------------------------------------
     # REST Endpoints
@@ -195,10 +270,13 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
     def metrics() -> Response:
         """Prometheus-compatible metrics exposition endpoint.
 
-        Returns:
-            Prometheus text exposition format containing counters, gauges,
-            and histograms for scraping.
+        Aggregates across all Gunicorn workers when PROMETHEUS_MULTIPROC_DIR is set.
         """
+        multiproc_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+        if multiproc_dir and os.path.isdir(multiproc_dir):
+            registry = CollectorRegistry()
+            multiprocess.MultiProcessCollector(registry)
+            return Response(generate_latest(registry), mimetype=CONTENT_TYPE_LATEST)
         return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
 
     @app.route("/ready", methods=["GET"])
@@ -314,6 +392,60 @@ def create_app(test_config: Mapping[str, Any] | None = None) -> Flask:
             "intensity": intensity_val,
             "actual_duration_seconds": actual_elapsed,
             "iterations": iterations,
+        }), 200
+
+    @app.route("/chaos", methods=["GET", "POST"])
+    def chaos_control() -> tuple[Response, int]:
+        """Controlled fault-injection endpoint for verifying error-rate rollbacks.
+
+        Disabled by default unless ENABLE_CHAOS=true is configured.
+        """
+        chaos_enabled = _is_truthy(app.config.get("ENABLE_CHAOS", False))
+        state_path = Path(str(app.config.get("CHAOS_STATE_FILE", chaos_default_path)))
+
+        if request.method == "GET":
+            return jsonify({
+                "enabled": chaos_enabled,
+                "error_rate": _read_chaos_error_rate(state_path) if chaos_enabled else 0.0,
+            }), 200
+
+        if not chaos_enabled:
+            return jsonify({
+                "error": "Forbidden",
+                "message": "Chaos endpoint is disabled; set ENABLE_CHAOS=true to enable fault injection",
+                "status_code": 403,
+            }), 403
+
+        if not request.is_json:
+            return jsonify({
+                "error": "Bad Request",
+                "message": "Content-Type must be application/json",
+                "status_code": 400,
+            }), 400
+
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict) or "error_rate" not in payload:
+            return jsonify({
+                "error": "Bad Request",
+                "message": "JSON body must contain 'error_rate' between 0.0 and 1.0",
+                "status_code": 400,
+            }), 400
+
+        raw_rate = payload["error_rate"]
+        if isinstance(raw_rate, bool) or not isinstance(raw_rate, (int, float)) or not (0.0 <= float(raw_rate) <= 1.0):
+            return jsonify({
+                "error": "Bad Request",
+                "message": "'error_rate' must be a number between 0.0 and 1.0",
+                "status_code": 400,
+            }), 400
+
+        rate = float(raw_rate)
+        _write_chaos_error_rate(state_path, rate)
+        logger.warning("Chaos error injection rate updated to %.2f", rate)
+        return jsonify({
+            "enabled": True,
+            "error_rate": rate,
+            "status": "chaos_updated",
         }), 200
 
     # Test route for verifying 500 internal server error handler in test environments

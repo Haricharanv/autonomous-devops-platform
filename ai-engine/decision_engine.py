@@ -86,9 +86,10 @@ class DecisionEngine:
         Raises:
             DecisionEngineError: If config file is missing or invalid.
         """
-        self.config_path = config_path
+        self.config_path = str(Path(config_path).resolve())
         self.dry_run = dry_run
-        self.config = self._load_config(config_path)
+        self.config = self._load_config(self.config_path)
+        self.config["_config_dir"] = str(Path(self.config_path).parent)
 
         # Extract config sections
         self.prometheus_cfg = self.config.get("prometheus", {})
@@ -102,7 +103,13 @@ class DecisionEngine:
 
         # Initialize sub-components
         prom_url = self.prometheus_cfg.get("url", "http://localhost:9090")
-        self.metrics_collector = MetricsCollector(prometheus_url=prom_url)
+        k8s_fallback = bool(self.prometheus_cfg.get("k8s_fallback", True))
+        kubectl_path = self.actions_cfg.get("kubectl_path", "kubectl")
+        self.metrics_collector = MetricsCollector(
+            prometheus_url=prom_url,
+            k8s_fallback=k8s_fallback,
+            kubectl_path=kubectl_path,
+        )
         self.action_executor = ActionExecutor(self.config, dry_run=self.dry_run)
         self.notifier = Notifier(self.config)
 
@@ -110,7 +117,10 @@ class DecisionEngine:
         self.ml_enabled = bool(self.ml_cfg.get("enabled", False))
         self.anomaly_detector: Optional[AnomalyDetector] = None
         if self.ml_enabled:
-            model_path = self.ml_cfg.get("anomaly_model_path", "models/anomaly_detector.pkl")
+            raw_model_path = Path(self.ml_cfg.get("anomaly_model_path", "models/anomaly_detector.pkl"))
+            if not raw_model_path.is_absolute():
+                raw_model_path = Path(self.config["_config_dir"]) / raw_model_path
+            model_path = str(raw_model_path)
             self.anomaly_detector = AnomalyDetector(model_path=model_path)
             logger.info("ML Anomaly Detection is enabled (model_path=%s)", model_path)
         else:
@@ -300,7 +310,7 @@ class DecisionEngine:
 
         # Consolidate Scale Up triggers to avoid multiple scaling calls in a single turn
         if scale_up_reasons:
-            if pod_count < max_replicas:
+            if 0 < pod_count < max_replicas:
                 combined_reason = " | ".join(scale_up_reasons)
                 decisions.append(
                     Decision(
@@ -315,11 +325,17 @@ class DecisionEngine:
                         },
                     )
                 )
-            else:
+            elif pod_count >= max_replicas:
                 logger.warning(
                     "Scale up needed (%s) but deployment is already at max_replicas (%d)",
                     ", ".join(scale_up_reasons),
                     max_replicas,
+                )
+            else:
+                logger.warning(
+                    "Scale up needed (%s) but pod_count=%d; skipping scale action",
+                    ", ".join(scale_up_reasons),
+                    pod_count,
                 )
 
         # -------------------------------------------------------------
@@ -395,6 +411,10 @@ class DecisionEngine:
             logger.error("Failed to collect metrics during evaluation cycle: %s", exc)
             return []
 
+        if metrics.get("collected") is False:
+            logger.warning("Skipping decision analysis because no metrics source was reachable.")
+            return []
+
         # Retain history
         self.metrics_history.append(metrics)
 
@@ -452,8 +472,9 @@ class DecisionEngine:
             logger.info("Executing decision: action='%s' (priority='%s', reason='%s')", action, decision.priority, decision.reason)
             result = self.action_executor.execute(decision)
 
-            # Update state
-            self.last_action_time[action] = time.time()
+            # Only enter cooldown when execution succeeded so failed calls can retry
+            if result.success:
+                self.last_action_time[action] = time.time()
             self.action_history.append({
                 "decision": decision,
                 "result": result,

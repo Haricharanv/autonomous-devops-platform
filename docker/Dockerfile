@@ -33,7 +33,9 @@ LABEL maintainer="Intelligent DevOps Team <devops@platform.local>" \
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/opt/venv/bin:$PATH" \
-    PORT=5000
+    PORT=5000 \
+    GUNICORN_WORKERS=4 \
+    PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus_multiproc
 
 # Install curl for container health check and clean package lists
 RUN apt-get update && \
@@ -41,9 +43,11 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# Create non-root system user and group
+# Create non-root system user and group plus Prometheus multiprocess dir
 RUN groupadd -g 10001 devops && \
-    useradd -u 10001 -g devops -s /bin/sh -d /app -M devops
+    useradd -u 10001 -g devops -s /bin/sh -d /app -M devops && \
+    mkdir -p /tmp/prometheus_multiproc && \
+    chown -R devops:devops /tmp/prometheus_multiproc
 
 WORKDIR /app
 
@@ -66,5 +70,5 @@ EXPOSE 5000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:5000/health || exit 1
 
-# Run with Gunicorn (4 workers, bind 0.0.0.0:5000)
-CMD ["gunicorn", "--workers=4", "--bind=0.0.0.0:5000", "wsgi:app"]
+# Run with Gunicorn using config for Prometheus multiprocess metric cleanup
+CMD ["sh", "-c", "exec gunicorn -c gunicorn.conf.py --workers=${GUNICORN_WORKERS:-4} --bind=0.0.0.0:${PORT:-5000} wsgi:app"]

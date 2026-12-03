@@ -8,6 +8,7 @@ rolling back deployments, and restarting crash-looping workloads.
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import os
 import shutil
@@ -82,7 +83,13 @@ class ActionExecutor:
 
         self.kubectl_path = actions_cfg.get("kubectl_path", "kubectl")
         self.ansible_path = actions_cfg.get("ansible_path", "ansible-playbook")
-        self.ansible_playbooks_dir = actions_cfg.get("ansible_playbooks_dir", "../ansible/playbooks")
+        raw_pb_dir = actions_cfg.get("ansible_playbooks_dir", "../ansible/playbooks")
+        config_dir = Path(config.get("_config_dir", Path(__file__).resolve().parent))
+        pb_dir_path = Path(raw_pb_dir)
+        if not pb_dir_path.is_absolute():
+            pb_dir_path = (config_dir / pb_dir_path).resolve()
+        self.ansible_playbooks_dir = str(pb_dir_path)
+
         self.namespace = actions_cfg.get("namespace", "devops-platform")
         self.deployment = actions_cfg.get("deployment", "devops-demo-app")
 
@@ -90,6 +97,7 @@ class ActionExecutor:
         self.max_replicas = int(scaling_cfg.get("max_replicas", 10))
         self.scale_up_count = int(scaling_cfg.get("scale_up_count", 2))
         self.scale_down_count = int(scaling_cfg.get("scale_down_count", 1))
+        self.sync_hpa = bool(scaling_cfg.get("sync_hpa", True))
 
         # Track output of the most recent operation
         self.last_command: str = ""
@@ -136,12 +144,17 @@ class ActionExecutor:
             return 127, "", err
 
         try:
+            env = os.environ.copy()
+            ansible_cfg = Path(self.ansible_playbooks_dir).parent / "ansible.cfg"
+            if ansible_cfg.is_file() and "ANSIBLE_CONFIG" not in env:
+                env["ANSIBLE_CONFIG"] = str(ansible_cfg)
             proc = subprocess.run(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=timeout,
+                env=env,
                 check=False,
             )
             stdout = proc.stdout.strip()
@@ -216,6 +229,32 @@ class ActionExecutor:
             return playbook_path.resolve()
         return None
 
+    def _sync_hpa_min_replicas(self, target_replicas: int) -> None:
+        """Aligns HPA minReplicas with AI scaling decisions so HPA does not fight scaling."""
+        if not self.sync_hpa or self.dry_run:
+            return
+
+        hpa_name = f"{self.deployment}-hpa"
+        rc, out, _ = self._run_command(
+            [self.kubectl_path, "get", "hpa", hpa_name, "-n", self.namespace, "-o", "json"],
+            timeout=10,
+        )
+        if rc != 0 or not out:
+            return
+
+        try:
+            hpa_data = json.loads(out)
+            hpa_max = int(hpa_data.get("spec", {}).get("maxReplicas", self.max_replicas))
+        except (ValueError, TypeError):
+            hpa_max = self.max_replicas
+
+        new_min = max(self.min_replicas, min(target_replicas, hpa_max))
+        patch = json.dumps({"spec": {"minReplicas": new_min}})
+        self._run_command(
+            [self.kubectl_path, "patch", "hpa", hpa_name, "-n", self.namespace, "--type=merge", "-p", patch],
+            timeout=10,
+        )
+
     def scale_up(self, replicas_to_add: int = 2) -> bool:
         """Scales up the deployment by adding replicas, respecting max_replicas ceiling.
 
@@ -243,13 +282,15 @@ class ActionExecutor:
             replicas_to_add,
         )
 
+        self._sync_hpa_min_replicas(target_replicas)
+
         ansible_pb = self._has_ansible_playbook("scale.yml")
         if ansible_pb:
             cmd = [
                 self.ansible_path,
                 str(ansible_pb),
                 "-e",
-                f"replicas={target_replicas} namespace={self.namespace} deployment={self.deployment}",
+                f"replicas={target_replicas} app_namespace={self.namespace} app_name={self.deployment}",
             ]
         else:
             cmd = [
@@ -291,13 +332,15 @@ class ActionExecutor:
             replicas_to_remove,
         )
 
+        self._sync_hpa_min_replicas(target_replicas)
+
         ansible_pb = self._has_ansible_playbook("scale.yml")
         if ansible_pb:
             cmd = [
                 self.ansible_path,
                 str(ansible_pb),
                 "-e",
-                f"replicas={target_replicas} namespace={self.namespace} deployment={self.deployment}",
+                f"replicas={target_replicas} app_namespace={self.namespace} app_name={self.deployment}",
             ]
         else:
             cmd = [
@@ -330,7 +373,7 @@ class ActionExecutor:
 
         ansible_pb = self._has_ansible_playbook("rollback.yml")
         if ansible_pb:
-            extra_vars = f"namespace={self.namespace} deployment={self.deployment}"
+            extra_vars = f"app_namespace={self.namespace} app_name={self.deployment}"
             if revision is not None:
                 extra_vars += f" revision={revision}"
             cmd = [self.ansible_path, str(ansible_pb), "-e", extra_vars]
@@ -367,7 +410,7 @@ class ActionExecutor:
                 self.ansible_path,
                 str(ansible_pb),
                 "-e",
-                f"namespace={self.namespace} deployment={self.deployment}",
+                f"app_namespace={self.namespace} app_name={self.deployment}",
             ]
         else:
             cmd = [
